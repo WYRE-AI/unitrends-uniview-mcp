@@ -4,9 +4,10 @@
  * way:
  * - each `{name}` in the path is a required ID, validated and percent-encoded;
  * - enums, UUIDs, and ISO 8601 date-times are checked before any request;
- * - integers above `maximum` are capped;
+ * - integers must be safe integers, and those above `maximum` are capped;
  * - `include` (OpenAPI deepObject) goes on the wire in bracket form,
- *   `include[backups]=last`, with only the documented keys and values.
+ *   `include[backups]=last`, with only the documented keys and values, and
+ *   its `defaults` are sent unless the caller sets that key.
  */
 import type { Tool, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { univiewGet, type QueryValue } from '../client.js';
@@ -21,8 +22,8 @@ type Common = { description: string; required?: boolean };
 export type StringParam = Common & { type: 'string'; enum?: readonly string[]; format?: 'uuid' | 'date-time' };
 export type IntegerParam = Common & { type: 'integer'; minimum: number; maximum?: number };
 export type BooleanParam = Common & { type: 'boolean' };
-/** OpenAPI `style: deepObject`: each allowed key maps to its allowed values. */
-export type IncludeParam = Common & { type: 'include'; options: Readonly<Record<string, readonly string[]>> };
+/** OpenAPI `style: deepObject`: each allowed key maps to its allowed values; `defaults` are sent when the caller leaves a key out. */
+export type IncludeParam = Common & { type: 'include'; options: Readonly<Record<string, readonly string[]>>; defaults?: Readonly<Record<string, string>> };
 
 export type Param = StringParam | IntegerParam | BooleanParam | IncludeParam;
 
@@ -89,7 +90,7 @@ function addQuery(out: Record<string, QueryValue>, key: string, p: Param, value:
       return;
     case 'integer': {
       const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
-      if (typeof n !== 'number' || !Number.isInteger(n)) throw new ArgumentError(`"${key}" must be an integer.`);
+      if (typeof n !== 'number' || !Number.isSafeInteger(n)) throw new ArgumentError(`"${key}" must be an integer (at most ${Number.MAX_SAFE_INTEGER}).`);
       if (n < p.minimum) throw new ArgumentError(`"${key}" must be at least ${p.minimum}.`);
       out[key] = p.maximum !== undefined ? Math.min(n, p.maximum) : n;
       return;
@@ -103,9 +104,9 @@ function addQuery(out: Record<string, QueryValue>, key: string, p: Param, value:
       if (!value || typeof value !== 'object' || Array.isArray(value)) {
         throw new ArgumentError(`"${key}" must be an object, e.g. {"${allowedKeys[0]}": "${p.options[allowedKeys[0]][0]}"}.`);
       }
-      const given = value as Record<string, unknown>;
-      const unknown = Object.keys(given).filter((k) => !allowedKeys.includes(k));
+      const unknown = Object.keys(value).filter((k) => !allowedKeys.includes(k));
       if (unknown.length) throw new ArgumentError(`"${key}" accepts only these keys: ${allowedKeys.join(', ')}.`);
+      const given = { ...p.defaults, ...(value as Record<string, unknown>) };
       for (const k of allowedKeys) {
         if (given[k] !== undefined) out[`${key}[${k}]`] = checkString(given[k], `${key}.${k}`, p.options[k]);
       }
@@ -141,7 +142,8 @@ export function endpointTool(spec: Endpoint): ToolDef {
       const path = spec.path.replace(/\{(\w+)\}/g, (_match, key: string) => pathSegment(args[key], key));
       const params: Record<string, QueryValue> = {};
       for (const [key, p] of Object.entries(query)) {
-        const value = args[key];
+        // An include with defaults is always sent, so its defaults apply when the caller omits it.
+        const value = args[key] ?? (p.type === 'include' && p.defaults ? {} : undefined);
         if (value === undefined || value === null) {
           if (p.required) throw new ArgumentError(`"${key}" is required.`);
           continue;

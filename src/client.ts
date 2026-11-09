@@ -6,13 +6,14 @@
  * - the URL is built from an already-encoded path and checked to stay on
  *   https://public-api.backup.net at exactly that path;
  * - response bodies are bounded while streaming;
+ * - a 401 drops the cached token and is retried once with a fresh one;
  * - vendor errors keep HTTP status, detail, and the vendor request id;
  * - list pages come back with the vendor's Paging-* headers as `paging`.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { validateCredentials } from './auth.js';
 import { CLIENT_ID_ENV, CLIENT_SECRET_ENV, isGatewayMode, maxUpstreamBytes } from './config.js';
-import { redactText } from './redact.js';
+import { REDACTED, redactText } from './redact.js';
 import { getAccessToken, invalidateAccessToken } from './token.js';
 import { ArgumentError, CredentialError, UniviewApiError, type UniviewCredentials } from './types.js';
 import { fetchNoRedirect, parseJson, readBoundedText, USER_AGENT } from './upstream.js';
@@ -105,20 +106,26 @@ function pagingOf(headers: Headers): Paging | undefined {
 export async function univiewGet(rawCreds: UniviewCredentials, req: ApiRequest): Promise<ApiResult> {
   const creds = validateCredentials(rawCreds);
   const url = buildUrl(req.path, req.query);
-  const token = await getAccessToken(creds);
   const label = `GET ${req.path}`;
+  const get = (token: string) =>
+    fetchNoRedirect(url, { method: 'GET', headers: { authorization: `Bearer ${token}`, accept: 'application/json', 'user-agent': USER_AGENT } }, label);
 
-  const res = await fetchNoRedirect(
-    url,
-    { method: 'GET', headers: { authorization: `Bearer ${token}`, accept: 'application/json', 'user-agent': USER_AGENT } },
-    label,
-  );
+  let token = await getAccessToken(creds);
+  let res = await get(token);
+  if (res.status === 401) {
+    // The cached token may have been revoked before expires_in: retry once with a fresh one.
+    await res.body?.cancel().catch(() => undefined);
+    invalidateAccessToken(creds);
+    token = await getAccessToken(creds);
+    res = await get(token);
+  }
   if (!res.ok) {
     if (res.status === 401) invalidateAccessToken(creds);
     throw await vendorError(res, [creds.clientSecret, token]);
   }
 
-  const text = await readBoundedText(res, maxUpstreamBytes());
+  // Remove the token by exact match here: an opaque (non-JWT) token has no shape the output redaction could catch.
+  const text = (await readBoundedText(res, maxUpstreamBytes())).split(token).join(REDACTED);
   const data = text.trim() ? parseJson(text) : null;
   if (data === undefined) throw new UniviewApiError(`UniView returned a non-JSON body for ${label}.`, res.status);
   const paging = pagingOf(res.headers);
@@ -135,6 +142,16 @@ const HINTS: Record<number, string> = {
   429: ': rate limited',
 };
 
+/** Vendor-supplied request ids are echoed to the model and logs, so only short, plain ones are kept. */
+const REQUEST_ID_RE = /^[A-Za-z0-9._:|-]{1,128}$/;
+
+/** Retry-After as delay-seconds or an HTTP-date (RFC 9110 section 10.2.3). */
+function retryAfterSeconds(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const seconds = /^\d+$/.test(value.trim()) ? Number(value.trim()) : Math.ceil((Date.parse(value) - Date.now()) / 1000);
+  return Number.isFinite(seconds) ? Math.max(0, seconds) : undefined;
+}
+
 /** ASP.NET problem details: { title, detail, status, traceId, errors }. Anything else is shown as trimmed text. */
 async function vendorError(res: Response, secrets: readonly string[]): Promise<UniviewApiError> {
   const text = await readBoundedText(res, 64 * 1024).catch(() => '');
@@ -148,20 +165,16 @@ async function vendorError(res: Response, secrets: readonly string[]): Promise<U
   } else {
     message = text.trim() || undefined;
   }
-  const requestId =
-    (typeof body?.traceId === 'string' && body.traceId) ||
-    (typeof body?.requestId === 'string' && body.requestId) ||
-    res.headers.get('x-request-id') ||
-    res.headers.get('request-id') ||
-    res.headers.get('x-correlation-id') ||
-    undefined;
+  const requestId = [body?.traceId, body?.requestId, ...['x-request-id', 'request-id', 'x-correlation-id'].map((h) => res.headers.get(h))].find(
+    (id): id is string => typeof id === 'string' && REQUEST_ID_RE.test(id),
+  );
 
   const status = res.status;
-  const retryAfter = status === 429 ? Number.parseInt(res.headers.get('retry-after') ?? '', 10) : Number.NaN;
+  const retryAfter = status === 429 ? retryAfterSeconds(res.headers.get('retry-after')) : undefined;
   const parts = [
     `UniView API error (HTTP ${status})${HINTS[status] ?? ''}.`,
     message ? message.slice(0, MAX_VENDOR_MESSAGE) : undefined,
-    Number.isFinite(retryAfter) ? `Retry after ${retryAfter}s.` : undefined,
+    retryAfter !== undefined ? `Retry after ${retryAfter}s.` : undefined,
     requestId ? `(request_id: ${requestId})` : undefined,
   ];
   return new UniviewApiError(redactText(parts.filter(Boolean).join(' '), secrets), status, requestId);

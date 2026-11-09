@@ -1,19 +1,23 @@
 /**
- * OAuth 2.0 client_credentials against UniView's OpenIddict server, with an
- * in-memory bearer-token cache keyed by sha256(client_id:client_secret). The
- * token lifetime is not documented, so the cache follows expires_in and
+ * OAuth 2.0 client_credentials against UniView's OIDC token endpoint
+ * (IdentityServer-style), with an in-memory bearer-token cache keyed by a
+ * hash of the (client_id, client_secret) pair. The token lifetime is not
+ * documented, so the cache follows expires_in (capped at one hour) and
  * refreshes 60 seconds early; a response without a usable expires_in is not
- * cached. Concurrent callers with the same credential share one request.
+ * cached. Concurrent callers with the same credential share one request,
+ * which no single caller's cancellation can abort.
  */
 import { createHash } from 'node:crypto';
 import { basicAuthorization } from './auth.js';
 import { redactText } from './redact.js';
-import { readBoundedText, fetchNoRedirect, parseJson, USER_AGENT } from './upstream.js';
+import { readBoundedText, fetchNoRedirect, parseJson, runWithoutAbortSignal, USER_AGENT } from './upstream.js';
 import { UniviewApiError, type UniviewCredentials } from './types.js';
 
 export const TOKEN_URL = new URL('https://login.backup.net/connect/token');
 
 const REFRESH_MARGIN_MS = 60_000;
+/** Upper bound on how long a token is reused, whatever expires_in says, so a revoked credential stops working within the hour. */
+const MAX_TOKEN_LIFETIME_S = 3600;
 const MAX_CACHED_CREDENTIALS = 500;
 const MAX_TOKEN_RESPONSE_BYTES = 64 * 1024;
 
@@ -26,7 +30,8 @@ interface CachedToken {
 const cache = new Map<string, CachedToken>();
 
 function cacheKey(creds: UniviewCredentials): string {
-  return createHash('sha256').update(`${creds.clientId}:${creds.clientSecret}`).digest('hex');
+  // JSON array, not `id:secret`: both parts may contain ':', so a joined string would be ambiguous.
+  return createHash('sha256').update(JSON.stringify([creds.clientId, creds.clientSecret])).digest('hex');
 }
 
 /** A valid bearer token for these (already validated) credentials. */
@@ -36,9 +41,9 @@ export function getAccessToken(creds: UniviewCredentials): Promise<string> {
   if (hit && (hit.freshUntil === 0 || Date.now() < hit.freshUntil)) return hit.token;
 
   const entry: CachedToken = { token: Promise.resolve(''), freshUntil: 0 };
-  entry.token = requestToken(creds).then(
+  entry.token = runWithoutAbortSignal(() => requestToken(creds)).then(
     ({ token, expiresInSeconds }) => {
-      const lifetime = expiresInSeconds * 1000 - REFRESH_MARGIN_MS;
+      const lifetime = Math.min(expiresInSeconds, MAX_TOKEN_LIFETIME_S) * 1000 - REFRESH_MARGIN_MS;
       if (lifetime > 0) entry.freshUntil = Date.now() + lifetime;
       else if (cache.get(key) === entry) cache.delete(key);
       return token;

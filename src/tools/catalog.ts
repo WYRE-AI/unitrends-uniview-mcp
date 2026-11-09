@@ -15,8 +15,11 @@ import type { ToolDef } from './types.js';
  */
 export const MAX_PAGE_SIZE = 1000;
 
+/** The spec types page_number as int32. */
+const MAX_INT32 = 2_147_483_647;
+
 const paging: Record<string, Param> = {
-  page_number: { type: 'integer', minimum: 1, description: 'Page number (1-based). Default 1. Read paging.total_pages in the response to know how many pages exist.' },
+  page_number: { type: 'integer', minimum: 1, maximum: MAX_INT32, description: 'Page number (1-based). Default 1. Read paging.total_pages in the response to know how many pages exist.' },
   page_size: { type: 'integer', minimum: 1, maximum: MAX_PAGE_SIZE, description: `Results per page (1-${MAX_PAGE_SIZE}; larger values are capped). Default 50.` },
 };
 
@@ -38,13 +41,23 @@ const customerId = uuid('Only this customer (UUID, from unitrends_uniview_custom
 const applianceTag = text('Appliance ID (asset_tag), from unitrends_uniview_appliances_list.');
 const assetKey = uuid('Unique identifier (UUID) of the protected asset.');
 
+const PERSONAL_DATA = 'Returns personal data: Microsoft 365 / Google Workspace user email addresses and identifiers.';
+
+/**
+ * UniView embeds every user of every domain unless include[users]=false is
+ * sent, which is personal data and can exceed the response caps for a large
+ * MSP. So the sidecar sends include[users]=false unless the caller opts in.
+ */
 const SPANNING_INCLUDE: Param = {
   type: 'include',
   options: { users: ['true', 'false'] },
-  description: 'Optional extra data control. {"users": "false"} leaves the per-domain user list out of the response (sent as include[users]=false).',
+  defaults: { users: 'false' },
+  description:
+    'Per-domain user list. Left out by default (sent as include[users]=false). {"users": "true"} embeds every user of every domain, which is personal data and can be too large to return; prefer the domain users tool for one domain.',
 };
 
-const PERSONAL_DATA = 'Returns personal data: Microsoft 365 / Google Workspace user email addresses and identifiers.';
+const SPANNING_USERS_OPT_IN =
+  'Users are left out by default; include {"users": "true"} embeds them, and the response then contains personal data: Microsoft 365 / Google Workspace user email addresses and identifiers.';
 
 // ---- endpoints ------------------------------------------------------------
 
@@ -163,7 +176,8 @@ const ENDPOINTS: Endpoint[] = [
   {
     name: 'unitrends_uniview_spanning_domains_list',
     description:
-      'List Spanning SaaS backup tenants (Microsoft 365 and Google Workspace domains) with origin, mapped customer, user and license counts, and expiration. Preferred over the _v1 tool.',
+      'List Spanning SaaS backup tenants (Microsoft 365 and Google Workspace domains) with origin, mapped customer, user and license counts, and expiration. ' +
+      `${SPANNING_USERS_OPT_IN} Preferred over the _v1 tool.`,
     path: '/v2/spanning/domains',
     query: { include: SPANNING_INCLUDE, ...sorting(['number_of_users', 'name']), ...paging },
   },
@@ -176,7 +190,7 @@ const ENDPOINTS: Endpoint[] = [
   },
   {
     name: 'unitrends_uniview_spanning_domains_list_v1',
-    description: 'List Spanning SaaS backup domains in the older v1 shape. Prefer unitrends_uniview_spanning_domains_list.',
+    description: `List Spanning SaaS backup domains in the older v1 shape. ${SPANNING_USERS_OPT_IN} Prefer unitrends_uniview_spanning_domains_list.`,
     path: '/v1/spanning/domains',
     query: { include: SPANNING_INCLUDE, ...sorting(['number_of_users', 'name']), ...paging },
   },
@@ -195,7 +209,7 @@ const ENDPOINTS: Endpoint[] = [
   },
   {
     name: 'unitrends_uniview_agent_latest_get',
-    description: 'Get the latest Unitrends backup agent version, its download link, and checksum. Compare with appliance versions to spot agent drift.',
+    description: 'Get the latest Unitrends backup agent package: version, download link, and checksum.',
     path: '/v1/agents/latest',
   },
 ];

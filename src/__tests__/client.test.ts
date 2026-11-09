@@ -157,9 +157,9 @@ describe('bearer token cache', () => {
     expect(tokenCalls()).toHaveLength(2);
   });
 
-  it('drops the cached token when the API answers 401, so the next call fetches a new one', async () => {
+  it('on a 401, drops the cached token and retries once with a fresh one', async () => {
     let first = true;
-    const { tokenCalls } = mockUniview([
+    const { tokenCalls, apiCalls } = mockUniview([
       api(() => {
         if (first) {
           first = false;
@@ -168,12 +168,77 @@ describe('bearer token cache', () => {
         return jsonResponse([]);
       }),
     ]);
+    const res = await getDefaultToolset().dispatch(CUSTOMERS, {});
+    expect(res.isError, textOf(res)).toBeFalsy();
+    expect(tokenCalls()).toHaveLength(2);
+    expect(apiCalls()).toHaveLength(2);
+  });
+
+  it('a 401 on the retry too is reported (one retry only) and the token is dropped', async () => {
+    const { tokenCalls, apiCalls } = mockUniview([api(() => new Response(null, { status: 401 }))]);
     const ts = getDefaultToolset();
     const denied = await ts.dispatch(CUSTOMERS, {});
     expect(denied.isError).toBe(true);
-    expect(textOf(denied)).toMatch(/HTTP 401/);
-    expect((await ts.dispatch(CUSTOMERS, {})).isError).toBeFalsy();
+    expect(textOf(denied)).toMatch(/HTTP 401.*revoked/);
+    expect(apiCalls()).toHaveLength(2);
     expect(tokenCalls()).toHaveLength(2);
+    // The rejected token is not reused: the next call fetches a new one (3) and retries once more (4).
+    await ts.dispatch(CUSTOMERS, {});
+    expect(tokenCalls()).toHaveLength(4);
+    expect(apiCalls()).toHaveLength(4);
+  });
+
+  it('keys the cache unambiguously: ":" inside the ID or secret cannot make two credentials collide', async () => {
+    let n = 0;
+    const { tokenCalls, apiCalls } = mockUniview([
+      (call) => (call.url.href === TOKEN_URL ? tokenResponse(`opaque-token-split-${++n}`) : undefined),
+      api(() => jsonResponse([])),
+    ]);
+    lockGatewayMode();
+    const ts = getDefaultToolset();
+    await runWithCredentials({ clientId: 'acme', clientSecret: 's3cr:et' }, () => ts.dispatch(CUSTOMERS, {}));
+    await runWithCredentials({ clientId: 'acme:s3cr', clientSecret: 'et' }, () => ts.dispatch(CUSTOMERS, {}));
+    expect(tokenCalls()).toHaveLength(2);
+    expect(apiCalls().map((c) => c.headers.authorization)).toEqual(['Bearer opaque-token-split-1', 'Bearer opaque-token-split-2']);
+  });
+
+  it('caps the cached lifetime at one hour even when expires_in is huge', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-09T00:00:00Z'));
+    const { tokenCalls } = mockUniview([
+      (call) => (call.url.href === TOKEN_URL ? tokenResponse(FAKE_ACCESS_TOKEN, 1e9) : undefined),
+      api(() => jsonResponse([])),
+    ]);
+    const ts = getDefaultToolset();
+    await ts.dispatch(CUSTOMERS, {});
+    vi.setSystemTime(new Date('2026-11-09T00:59:01Z')); // inside the 60s margin of a 3600s cap
+    await ts.dispatch(CUSTOMERS, {});
+    expect(tokenCalls()).toHaveLength(2);
+  });
+
+  it('a shared in-flight token request is not cancelled when the first caller cancels', async () => {
+    let releaseToken: (() => void) | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        if (String(input) !== TOKEN_URL) return jsonResponse([]);
+        await new Promise<void>((resolve, reject) => {
+          releaseToken = resolve;
+          init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+        });
+        return tokenResponse();
+      }),
+    );
+    const ts = getDefaultToolset();
+    const first = new AbortController();
+    const p1 = ts.dispatch(CUSTOMERS, {}, first.signal);
+    const p2 = ts.dispatch(CUSTOMERS, {});
+    await vi.waitFor(() => expect(releaseToken).toBeDefined());
+    first.abort();
+    releaseToken!();
+    const second = await p2;
+    expect(second.isError, textOf(second)).toBeFalsy();
+    await p1;
   });
 
   it('a failed token request is not cached', async () => {
@@ -289,6 +354,25 @@ describe('error mapping', () => {
     expect(textOf(res)).toContain('request_id: req-hdr-429');
   });
 
+  it('understands the HTTP-date form of Retry-After', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-09T00:00:00Z'));
+    mockUniview([api(() => new Response('', { status: 429, headers: { 'retry-after': new Date('2026-11-09T00:00:30Z').toUTCString() } }))]);
+    const res = await getDefaultToolset().dispatch(CUSTOMERS, {});
+    expect(textOf(res)).toMatch(/Retry after 30s/);
+  });
+
+  it.each([
+    ['too long', 'x'.repeat(5000)],
+    ['odd characters', 'trace id\nwith <html> & spaces'],
+  ])('drops a vendor request id that is %s and falls back to the header', async (_why, traceId) => {
+    mockUniview([api(() => jsonResponse({ title: 'Problem', traceId }, 500, { 'x-request-id': 'req-hdr-ok-1' }))]);
+    const res = await getDefaultToolset().dispatch(CUSTOMERS, {});
+    expect(textOf(res)).not.toContain(traceId);
+    expect(textOf(res)).toContain('request_id: req-hdr-ok-1');
+    expect(logged()).not.toContain(traceId.slice(0, 200));
+  });
+
   it('handles a non-JSON error body', async () => {
     mockUniview([api(() => new Response('<html>Bad gateway</html>', { status: 502, headers: { 'request-id': 'req-hdr-502' } }))]);
     const res = await getDefaultToolset().dispatch(CUSTOMERS, {});
@@ -297,9 +381,9 @@ describe('error mapping', () => {
     expect(textOf(res)).toContain('request_id: req-hdr-502');
   });
 
-  it('maps token endpoint errors (OpenIddict error/error_description) without the secret', async () => {
+  it('maps token endpoint errors (OAuth error/error_description) without the secret', async () => {
     mockUniview(
-      [(call) => (call.url.href === TOKEN_URL ? jsonResponse({ error: 'invalid_client', error_description: 'The specified client credentials are invalid.', error_uri: 'https://documentation.openiddict.com/errors/ID2055' }, 400) : undefined)],
+      [(call) => (call.url.href === TOKEN_URL ? jsonResponse({ error: 'invalid_client', error_description: 'The specified client credentials are invalid.' }, 400) : undefined)],
       { token: false },
     );
     const res = await getDefaultToolset().dispatch(CUSTOMERS, {});
@@ -363,6 +447,18 @@ describe('credentials never leak', () => {
     const res = await getDefaultToolset().dispatch(CUSTOMERS, {});
     expect(textOf(res)).not.toContain(OPAQUE);
     expect(logged()).not.toContain(OPAQUE);
+  });
+
+  it('an opaque access token echoed in successful output is redacted', async () => {
+    const OPAQUE = 'opaque-access-token-value-9876543210';
+    mockUniview([
+      (call) => (call.url.href === TOKEN_URL ? tokenResponse(OPAQUE) : undefined),
+      api(() => jsonResponse([{ id: 'c1', name: `leak ${OPAQUE}` }])),
+    ]);
+    const res = await getDefaultToolset().dispatch(CUSTOMERS, {});
+    expect(res.isError, textOf(res)).toBeFalsy();
+    expect(textOf(res)).not.toContain(OPAQUE);
+    expect(textOf(res)).toContain('[REDACTED]');
   });
 
   it('a JWT access token echoed in successful output is redacted', async () => {

@@ -16,9 +16,9 @@ Every tool is a `GET` against the fixed host `https://public-api.backup.net`. Th
 | 4 | `unitrends_uniview_backupiq_alerts_list` | `GET /v1/backupiq/alerts` (`type` is required by UniView) |
 | 5 | `unitrends_uniview_assets_list` | `GET /v1/assets` (`include: {"backups": "last", "links": "all"}`) |
 | 6 | `unitrends_uniview_epb_assets_list` | `GET /api/epb/v1/assets` (Endpoint Backup) |
-| 7 | `unitrends_uniview_spanning_domains_list` | `GET /v2/spanning/domains` |
+| 7 | `unitrends_uniview_spanning_domains_list` | `GET /v2/spanning/domains` (users left out by default; **personal data** with `include: {"users": "true"}`) |
 | 8 | `unitrends_uniview_spanning_domain_users_list` | `GET /v2/spanning/domains/{domain_id}/users` (**personal data**) |
-| 9 | `unitrends_uniview_spanning_domains_list_v1` | `GET /v1/spanning/domains` (older shape; prefer #7) |
+| 9 | `unitrends_uniview_spanning_domains_list_v1` | `GET /v1/spanning/domains` (older shape; prefer #7; users left out by default; **personal data** with `include: {"users": "true"}`) |
 | 10 | `unitrends_uniview_spanning_domain_users_list_v1` | `GET /v1/spanning/domains/{domain_id}/users` (**personal data**; prefer #8) |
 | 11 | `unitrends_uniview_entra_domains_list` | `GET /v1/entra/domains` |
 | 12 | `unitrends_uniview_agent_latest_get` | `GET /v1/agents/latest` |
@@ -31,9 +31,9 @@ The whole catalog is one table in [`src/tools/catalog.ts`](src/tools/catalog.ts)
 
 **Large pages.** When a page is larger than `UNITRENDS_UNIVIEW_MAX_RESPONSE_CHARS`, items are dropped from the end of `data` until it fits; `paging` is kept, and the response adds `truncated: true`, `returned_items`, `total_items_in_page`, and a `truncation_hint`. Repeat the request with a smaller `page_size` to see the dropped items.
 
-**Parameters.** Enums (`status`, `replication_status`, `helix_status`, `severity`, `type`, `is_muted`, `order_by`, `order_direction`) are checked before any request, as are UUIDs (`customer_id`, `asset_key`, `key`, `id` on customers) and ISO 8601 date-times (`start_time_*`, `complete_time_*`). `include` is sent in the vendor's bracket form (`include[backups]=last`) with only the documented keys and values. `domain_id` is validated (no `.`, `..`, `/`, `\`, encoded separators, or control characters) and percent-encoded. Arguments a tool does not declare are dropped, so no base URL or host can be passed in.
+**Parameters.** Enums (`status`, `replication_status`, `helix_status`, `severity`, `type`, `is_muted`, `order_by`, `order_direction`) are checked before any request, as are UUIDs (`customer_id`, `asset_key`, `key`, `id` on customers) and ISO 8601 date-times (`start_time_*`, `complete_time_*`). `include` is sent in the vendor's bracket form (`include[backups]=last`) with only the documented keys and values. The Spanning domain lists always send `include[users]=false` unless the caller sets `include: {"users": "true"}`: UniView otherwise embeds every user's email in every domain, which is personal data and can exceed the response caps. Integers must be safe integers; `page_number` is capped at the spec's int32 maximum. `domain_id` is validated (no `.`, `..`, `/`, `\`, encoded separators, or control characters) and percent-encoded. Arguments a tool does not declare are dropped, so no base URL or host can be passed in.
 
-**Errors.** Vendor errors come back as tool errors (`isError: true`) with the HTTP status, a hint, the problem-details `title`/`detail`, and the vendor request id (`traceId` from the body, else the `x-request-id`/`request-id`/`x-correlation-id` header) as `request_id`. Redirects (any 3xx) from either host are refused and never followed.
+**Errors.** Vendor errors come back as tool errors (`isError: true`) with the HTTP status, a hint, the problem-details `title`/`detail`, and the vendor request id (`traceId` from the body, else the `x-request-id`/`request-id`/`x-correlation-id` header, and only if it is at most 128 plain characters) as `request_id`. A 429 includes `Retry-After` in either the seconds or the HTTP-date form. Redirects (any 3xx) from either host are refused and never followed.
 
 ## Authentication
 
@@ -46,7 +46,7 @@ For each tool call the server:
 1. Gets a bearer token: `POST https://login.backup.net/connect/token` with `Authorization: Basic base64(client_id:client_secret)`, `Content-Type: application/x-www-form-urlencoded`, body `grant_type=client_credentials`. Each part is form-encoded before base64 (RFC 6749 section 2.3.1), which changes nothing for the usual alphanumeric IDs and secrets.
 2. Calls the API with `Authorization: Bearer <token>`, `Accept: application/json`, and `User-Agent: unitrends-uniview-mcp/<version>`.
 
-Tokens are cached in memory per `sha256(client_id:client_secret)` until 60 seconds before `expires_in` (the lifetime is not documented, so the server follows the token response). A token response without `expires_in` is not cached. Concurrent calls with the same credential share one token request. When the API answers 401, the cached token is dropped so the next call gets a new one. The client secret and tokens are never logged; both are redacted from tool output and logs.
+Tokens are cached in memory per SHA-256 of the `[client_id, client_secret]` pair until 60 seconds before `expires_in`, capped at one hour (the lifetime is not documented, so the server follows the token response). A token response without `expires_in` is not cached. Concurrent calls with the same credential share one token request, and one caller cancelling does not cancel it for the others. When the API answers 401, the cached token is dropped and the call is retried once with a fresh token; only a second 401 is reported. The client secret and tokens are never logged; both are redacted from tool output and logs.
 
 | Mode | Where the credential comes from |
 | --- | --- |
@@ -107,6 +107,7 @@ UNITRENDS_UNIVIEW_CLIENT_ID=... UNITRENDS_UNIVIEW_CLIENT_SECRET=... node dist/in
 ## Open questions
 
 - **Region.** The spec lists one server, `https://public-api.backup.net`. Whether non-US UniView tenants use a different host is not documented; confirm with the first tenant at onboarding.
+- **`include` wire form.** `include[backups]=last` is sent percent-encoded (`include%5Bbackups%5D=last`), which ASP.NET Core model binding normally decodes; not yet confirmed against the live API.
 - **Rate limits** are not documented. A 429 is reported with `Retry-After` when sent.
 - **Token lifetime** is not documented; the cache follows `expires_in`.
 

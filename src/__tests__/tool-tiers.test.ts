@@ -52,12 +52,23 @@ describe('tool tiers', () => {
     expect(textOf(res)).toBe('Error: Unknown tool: unitrends_uniview_customers_list');
   });
 
-  it('Spanning user tools warn that they return personal data (names and emails)', () => {
-    for (const name of ['unitrends_uniview_spanning_domain_users_list', 'unitrends_uniview_spanning_domain_users_list_v1']) {
-      const tool = ALL_TOOL_DEFS.find((d) => d.tool.name === name)!.tool;
-      expect(tool.description, name).toMatch(/personal data/i);
-      expect(tool.description, name).toMatch(/email/i);
+  it('every Spanning tool warns that it can return personal data (emails)', () => {
+    const spanning = ALL_TOOL_DEFS.filter((d) => d.tool.name.includes('_spanning_'));
+    expect(spanning.map((d) => d.tool.name).sort()).toEqual([
+      'unitrends_uniview_spanning_domain_users_list',
+      'unitrends_uniview_spanning_domain_users_list_v1',
+      'unitrends_uniview_spanning_domains_list',
+      'unitrends_uniview_spanning_domains_list_v1',
+    ]);
+    for (const { tool } of spanning) {
+      expect(tool.description, tool.name).toMatch(/personal data/i);
+      expect(tool.description, tool.name).toMatch(/email/i);
     }
+  });
+
+  it('agent tool does not suggest comparing against appliance versions', () => {
+    const tool = ALL_TOOL_DEFS.find((d) => d.tool.name === 'unitrends_uniview_agent_latest_get')!.tool;
+    expect(tool.description).not.toMatch(/appliance/i);
   });
 
   it('BackupIQ alerts require type, as the vendor spec does', () => {

@@ -18,6 +18,11 @@ export function runWithAbortSignal<T>(signal: AbortSignal | undefined, fn: () =>
   return signal ? callerSignal.run(signal, fn) : fn();
 }
 
+/** Runs fn without any caller's cancellation signal: for work shared by several callers, which only its own timeout may end. */
+export function runWithoutAbortSignal<T>(fn: () => T): T {
+  return callerSignal.exit(fn);
+}
+
 function requestSignal(): AbortSignal {
   const timeout = AbortSignal.timeout(requestTimeoutMs());
   const caller = callerSignal.getStore();

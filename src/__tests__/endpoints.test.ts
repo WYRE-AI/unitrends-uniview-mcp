@@ -210,6 +210,10 @@ const ROWS: Row[] = [
     query: [['order_by', 'mapped_customer_name'], ['order_direction', 'asc'], ['page_number', '1'], ['page_size', '50']],
   },
   { tool: 'unitrends_uniview_agent_latest_get', args: {}, path: '/v1/agents/latest', query: [] },
+  // Spanning domain lists leave the embedded users (emails) out unless the caller opts in.
+  { tool: 'unitrends_uniview_spanning_domains_list', args: {}, path: '/v2/spanning/domains', query: [['include[users]', 'false']] },
+  { tool: 'unitrends_uniview_spanning_domains_list_v1', args: {}, path: '/v1/spanning/domains', query: [['include[users]', 'false']] },
+  { tool: 'unitrends_uniview_spanning_domains_list', args: { include: { users: 'true' } }, path: '/v2/spanning/domains', query: [['include[users]', 'true']] },
 ];
 
 beforeEach(() => {
@@ -224,7 +228,7 @@ afterEach(() => {
 
 describe('every endpoint sends exactly the documented request', () => {
   it('covers all 12 tools', () => {
-    expect(ROWS.map((r) => r.tool).sort()).toEqual(getDefaultToolset().tools.map((t) => t.name).sort());
+    expect([...new Set(ROWS.map((r) => r.tool))].sort()).toEqual(getDefaultToolset().tools.map((t) => t.name).sort());
   });
 
   it.each(ROWS)('$tool -> GET $path', async (row) => {
@@ -269,11 +273,17 @@ describe('pagination is passed through, never auto-paged', () => {
     expect(apiCalls()[0].url.searchParams.get('page_size')).toBe('1000');
   });
 
+  it('caps page_number at the int32 maximum the spec allows', async () => {
+    const { apiCalls } = mockUniview([api(() => jsonResponse([]))]);
+    await getDefaultToolset().dispatch('unitrends_uniview_backups_list', { page_number: 3_000_000_000 });
+    expect(apiCalls()[0].url.searchParams.get('page_number')).toBe('2147483647');
+  });
+
   it('every page_size schema advertises the cap', () => {
     for (const tool of getDefaultToolset().tools) {
       const props = tool.inputSchema.properties as Record<string, { minimum?: number; maximum?: number }>;
       if (props.page_size) expect(props.page_size, tool.name).toMatchObject({ minimum: 1, maximum: 1000 });
-      if (props.page_number) expect(props.page_number, tool.name).toMatchObject({ minimum: 1 });
+      if (props.page_number) expect(props.page_number, tool.name).toMatchObject({ minimum: 1, maximum: 2147483647 });
     }
   });
 });
@@ -294,6 +304,8 @@ describe('argument validation (rejected before any request)', () => {
     ['unitrends_uniview_backups_list', { start_time_from: 'yesterday' }, /start_time_from.*ISO 8601/],
     ['unitrends_uniview_backups_list', { size_from: -1 }, /size_from.*at least 0/],
     ['unitrends_uniview_backups_list', { size_from: 1.5 }, /size_from.*integer/],
+    ['unitrends_uniview_appliances_list', { total_mb_size_to: 1e21 }, /total_mb_size_to.*integer/],
+    ['unitrends_uniview_backups_list', { size_to: 2 ** 53 }, /size_to.*integer/],
     ['unitrends_uniview_customers_list', { page_size: 0 }, /page_size.*at least 1/],
     ['unitrends_uniview_customers_list', { page_number: 0 }, /page_number.*at least 1/],
     ['unitrends_uniview_appliances_list', { is_online: 'yes' }, /is_online.*true or false/],
