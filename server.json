@@ -1,0 +1,65 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.WYRE-AI/unitrends-uniview-mcp",
+  "title": "Unitrends UniView (cloud portal)",
+  "description": "Read-only MCP server for the Unitrends UniView public API: backups, replication, BackupIQ alerts, appliances, assets, and customers.",
+  "repository": {
+    "url": "https://github.com/WYRE-AI/unitrends-uniview-mcp",
+    "source": "github"
+  },
+  "version": "0.0.0",
+  "websiteUrl": "https://github.com/WYRE-AI/unitrends-uniview-mcp",
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/wyre-ai/unitrends-uniview-mcp:0.0.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "UNITRENDS_UNIVIEW_CLIENT_ID",
+          "description": "UniView API client ID (UniView Portal > settings > API Access > + New).",
+          "isRequired": true,
+          "isSecret": false,
+          "format": "string"
+        },
+        {
+          "name": "UNITRENDS_UNIVIEW_CLIENT_SECRET",
+          "description": "UniView API client secret (shown once when the credential is created).",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "UNITRENDS_UNIVIEW_TOOL_TIERS",
+          "description": "Comma-separated tool tiers. Every tool is read-only, so the only valid value is read (the default). The X-Conduit-Tool-Tiers request header can only narrow this set.",
+          "isRequired": false,
+          "default": "read",
+          "format": "string"
+        },
+        {
+          "name": "MCP_TRANSPORT",
+          "description": "Set to 'stdio' for local CLI use; the image defaults to 'http' for gateway hosting.",
+          "isRequired": false,
+          "default": "stdio",
+          "format": "string"
+        },
+        {
+          "name": "AUTH_MODE",
+          "description": "Credential source: 'env' reads UNITRENDS_UNIVIEW_CLIENT_ID/_SECRET locally; 'gateway' expects the X-Unitrends-UniView-Client-ID and X-Unitrends-UniView-Client-Secret headers from the WYRE MCP Gateway and never reads env.",
+          "isRequired": false,
+          "default": "env",
+          "format": "string"
+        },
+        {
+          "name": "LOG_LEVEL",
+          "description": "Log verbosity: debug, info, warn, error",
+          "isRequired": false,
+          "default": "info",
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}

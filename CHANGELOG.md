@@ -1,0 +1,22 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Released versions are appended by semantic-release from Conventional Commits.
+
+## [Unreleased]
+
+### Added
+
+- Read-only MCP server for the Unitrends UniView cloud portal public API (WYREAI-512), with stdio and stateless streamable HTTP (Conduit gateway) transports.
+- Twelve read-tier tools, one per operation in the published OpenAPI spec: customers, appliances, backups (with replication status), BackupIQ alerts, assets (optionally with last backup), Endpoint Backup assets, Spanning domains (users left out by default via `include[users]=false`; personal data only on opt-in) and domain users (v2 and v1), Entra ID domains, and the latest agent version.
+- OAuth 2.0 client_credentials against `https://login.backup.net/connect/token` with HTTP Basic client authentication, and an in-memory bearer-token cache keyed by SHA-256 of the `[client_id, client_secret]` pair that refreshes 60 seconds before `expires_in` (capped at one hour), shares one in-flight request per credential that no single caller's cancellation can abort, and on an API 401 drops the token and retries once with a fresh one.
+- Fixed hosts only: no base-URL input, origin and exact-path check on every API URL, `redirect: "manual"` with every 3xx refused on both hosts, and response bodies bounded at 4 MiB while streaming.
+- Pagination passthrough: `page_number`/`page_size` forwarded (page_size capped at 1000), the vendor `Paging-*` headers returned as `paging`, and no automatic paging.
+- Parameter validation before any request: enums, UUIDs, ISO 8601 date-times, non-negative safe-integer MB sizes, `page_number` capped at int32, the `include[...]` bracket params limited to documented keys and values, and a validated, percent-encoded `domain_id`.
+- Vendor errors mapped to tool errors with HTTP status, hint, problem-details text, and the vendor request id (`traceId` or request-id headers, at most 128 plain characters), and `Retry-After` in seconds or HTTP-date form; OAuth token endpoint errors mapped with `error` and `error_description`.
+- Redaction of the client secret, bearer tokens (exact match in both error and success output, plus JWT/JWE/Bearer/Basic shapes), and credential-named fields in all tool output and logs.
+- Gateway mode that reads credentials only from `X-Unitrends-UniView-Client-ID` and `X-Unitrends-UniView-Client-Secret`, never from the environment; `X-Conduit-Tool-Tiers` narrowing where an empty header exposes zero tools; and S2S verification that refuses to start without a real `CONDUIT_S2S_SECRET`.
+- Dockerfile (digest-pinned base, non-root, `npm ci --ignore-scripts`, gateway mode by default), CI, gitleaks, mcp-assert evals, release workflow, stdio smoke script, and destructive-tool lint.

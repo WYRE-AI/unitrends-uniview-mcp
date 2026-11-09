@@ -1,0 +1,15 @@
+name: a path-traversal domain ID is rejected before any upstream call
+server:
+  command: node
+  args: [dist/index.js]
+  env:
+    UNITRENDS_UNIVIEW_CLIENT_ID: uniview-eval-client-id
+    UNITRENDS_UNIVIEW_CLIENT_SECRET: uv-eval-secret-not-real-0000
+assert:
+  tool: unitrends_uniview_spanning_domain_users_list
+  args:
+    domain_id: "../../v1/customers"
+  expect:
+    is_error: true
+    contains: ["domain_id"]
+timeout: 30s

@@ -1,0 +1,14 @@
+name: BackupIQ alerts without the required type are rejected before any upstream call
+server:
+  command: node
+  args: [dist/index.js]
+  env:
+    UNITRENDS_UNIVIEW_CLIENT_ID: uniview-eval-client-id
+    UNITRENDS_UNIVIEW_CLIENT_SECRET: uv-eval-secret-not-real-0000
+assert:
+  tool: unitrends_uniview_backupiq_alerts_list
+  args: {}
+  expect:
+    is_error: true
+    contains: ['"type" is required']
+timeout: 30s
