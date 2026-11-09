@@ -20,3 +20,11 @@ Released versions are appended by semantic-release from Conventional Commits.
 - Redaction of the client secret, bearer tokens (exact match in both error and success output, plus JWT/JWE/Bearer/Basic shapes), and credential-named fields in all tool output and logs.
 - Gateway mode that reads credentials only from `X-Unitrends-UniView-Client-ID` and `X-Unitrends-UniView-Client-Secret`, never from the environment; `X-Conduit-Tool-Tiers` narrowing where an empty header exposes zero tools; and S2S verification that refuses to start without a real `CONDUIT_S2S_SECRET`.
 - Dockerfile (digest-pinned base, non-root, `npm ci --ignore-scripts`, gateway mode by default), CI, gitleaks, mcp-assert evals, release workflow, stdio smoke script, and destructive-tool lint.
+
+### Fixed
+
+- JWT/JWE redaction now runs in linear time. The previous `\beyJ...{8,}(?:\.[...]*){2,4}` pattern was quadratic on near-miss text such as `-eyJ-eyJ...` (a 250K-character string took ~17 s; 4M characters now take ~10 ms). It is replaced by a single-pass scanner that also redacts JWTs glued to preceding text or to each other.
+- Bearer and `authorization: Basic` redaction now runs in linear time on every supported Node version. On Node 22 the `(?<=authorization["']?\s*[:=]\s*["']?)Basic` lookbehind re-scanned whitespace runs backwards from each position (64K characters of `" \t"` took ~2.4 s; 32M never finished). Both patterns are replaced by a literal-anchor search plus a forward scan that redacts exactly what the regexes did (checked against them by a differential fuzz test) and never touches the regex backtrack stack (32M-character inputs take ~0.1 s).
+- Oversized list pages are redacted once and then measured, instead of being re-serialized and re-redacted at every step of the fitting search.
+- When a single list item is larger than `UNITRENDS_UNIVIEW_MAX_RESPONSE_CHARS`, the response now carries the start of that item as text in `truncated_item` (with `paging` kept and a hint saying so) instead of an empty page.
+- The HTTP transport answers 400 to a request target that does not parse as a URL (for example `//h:99999/`) instead of raising an unhandled promise rejection.

@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import type { Server } from 'node:http';
+import { request as httpRequest, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveCredentials } from '../client.js';
@@ -173,6 +173,23 @@ describe('HTTP transport', () => {
     const body = await res.text();
     expect(JSON.parse(body)).toMatchObject({ status: 'ok', mode: 'gateway' });
     expect(body).not.toContain(FAKE_CLIENT_SECRET);
+  });
+
+  it('answers 400 to a request target that does not parse as a URL (no unhandled rejection)', async () => {
+    const port = await listen();
+    // new URL('//h:99999/', base) throws: a scheme-relative target with an out-of-range port.
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const req = httpRequest({ host: '127.0.0.1', port, path: '//h:99999/', method: 'GET', timeout: 2_000 }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on('timeout', () => req.destroy(new Error('no response: the handler crashed')));
+      req.on('error', reject);
+      req.end();
+    });
+    expect(status).toBe(400);
+    // The server is still up afterwards.
+    expect((await realFetch(`http://127.0.0.1:${port}/health`)).status).toBe(200);
   });
 
   it('rejects /mcp without a valid S2S header', async () => {
