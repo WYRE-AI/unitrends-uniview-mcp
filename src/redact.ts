@@ -116,24 +116,108 @@ function redactJwts(text: string): string {
   return out.join('');
 }
 
-/**
- * Linear by construction: each pattern starts at a literal, and its
- * quantified parts cover disjoint character classes, so a match attempt
- * consumes text no other attempt revisits.
- */
-const TEXT_PATTERNS: RegExp[] = [
-  /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi,
-  // Basic only after an authorization label, so ordinary text ("Basic Settings") survives.
-  /(?<=authorization["']?\s*[:=]\s*["']?)Basic\s+[A-Za-z0-9+/]+=*/gi,
-];
+/** The code units JavaScript's `\s` matches. */
+function isSpace(c: number): boolean {
+  return (
+    (c >= 0x09 && c <= 0x0d) || c === 0x20 || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) ||
+    c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff
+  );
+}
 
-/** Exact removal of any secrets known for this request, then pattern-based redaction. */
+function isAlnum(c: number): boolean {
+  return (c >= 0x61 && c <= 0x7a) || (c >= 0x41 && c <= 0x5a) || (c >= 0x30 && c <= 0x39);
+}
+
+/** [A-Za-z0-9._~+/-] */
+function isBearerChar(c: number): boolean {
+  return isAlnum(c) || c === DOT || c === 0x5f || c === 0x7e || c === 0x2b || c === 0x2f || c === 0x2d;
+}
+
+/** [A-Za-z0-9+/] */
+function isBasicChar(c: number): boolean {
+  return isAlnum(c) || c === 0x2b || c === 0x2f;
+}
+
+const isQuote = (c: number) => c === 0x22 || c === 0x27;
+const isAssign = (c: number) => c === 0x3a || c === 0x3d; // ":" or "="
+const isPad = (c: number) => c === 0x3d; // "="
+
+/** First index at or after i whose code unit fails `pred`. */
+function skip(text: string, i: number, pred: (c: number) => boolean): number {
+  while (i < text.length && pred(text.charCodeAt(i))) i++;
+  return i;
+}
+
+/** i + 1 when text[i] satisfies `pred`, else i: an optional single character. */
+function skipOne(text: string, i: number, pred: (c: number) => boolean): number {
+  return i < text.length && pred(text.charCodeAt(i)) ? i + 1 : i;
+}
+
+/** End of `\s+<credential char>+=*` starting at i, or -1 when there is none. */
+function credentialEnd(text: string, i: number, isCredentialChar: (c: number) => boolean): number {
+  const j = skip(text, i, isSpace);
+  if (j === i) return -1;
+  const k = skip(text, j, isCredentialChar);
+  return k === j ? -1 : skip(text, k, isPad);
+}
+
+/** `\bBearer\s+[A-Za-z0-9._~+/-]+=*`, case-insensitive. */
+function bearerAt(text: string, start: number, end: number): [number, number] | undefined {
+  const to = credentialEnd(text, end, isBearerChar);
+  return to < 0 ? undefined : [start, to];
+}
+
+/**
+ * `Basic\s+[A-Za-z0-9+/]+=*` only after an `authorization["']?\s*[:=]\s*["']?`
+ * label, so ordinary text ("Basic Settings") survives; the label is kept.
+ * Each optional part of the label can be matched only one way, so parsing it
+ * forward from the label finds exactly what the equivalent lookbehind would.
+ */
+function basicAfterLabel(text: string, _start: number, end: number): [number, number] | undefined {
+  let i = skip(text, skipOne(text, end, isQuote), isSpace);
+  if (i >= text.length || !isAssign(text.charCodeAt(i))) return undefined;
+  i = skipOne(text, skip(text, i + 1, isSpace), isQuote);
+  if (!/^basic$/i.test(text.slice(i, i + 5))) return undefined;
+  const to = credentialEnd(text, i + 5, isBasicChar);
+  return to < 0 ? undefined : [i, to];
+}
+
+/**
+ * Replaces credentials found next to a literal anchor. The anchor regex is a
+ * bare literal (no quantifier, so no backtracking and no regex stack), and
+ * the rest is scanned forward by hand. Matches never overlap: one that starts
+ * inside the previous match is skipped, as String.replace would. Anchors
+ * found inside a match fail at their next character unless they end the
+ * match, so every character is scanned a bounded number of times: O(n) on
+ * every V8 version. (The lookbehind this replaces re-scanned every
+ * whitespace run backwards from each position on Node 22, which was
+ * quadratic.)
+ */
+function redactAnchored(
+  text: string,
+  anchor: RegExp,
+  locate: (text: string, start: number, end: number) => [number, number] | undefined,
+): string {
+  const out: string[] = [];
+  let copied = 0; // text[0, copied) is already in `out`
+  for (const m of text.matchAll(anchor)) {
+    const found = locate(text, m.index, m.index + m[0].length);
+    if (!found || found[0] < copied) continue;
+    out.push(text.slice(copied, found[0]), REDACTED);
+    copied = found[1];
+  }
+  out.push(text.slice(copied));
+  return out.join('');
+}
+
+/** Exact removal of any secrets known for this request, then shape-based redaction. */
 export function redactText(text: string, knownSecrets: readonly (string | undefined)[] = []): string {
   let out = text;
   for (const secret of knownSecrets) {
     if (secret && secret.length >= 4) out = out.split(secret).join(REDACTED);
   }
-  for (const pattern of TEXT_PATTERNS) out = out.replace(pattern, REDACTED);
+  out = redactAnchored(out, /\bBearer/gi, bearerAt);
+  out = redactAnchored(out, /authorization/gi, basicAfterLabel);
   return redactJwts(out);
 }
 

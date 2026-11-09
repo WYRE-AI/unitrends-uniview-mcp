@@ -42,6 +42,23 @@ const ADVERSARIAL: Array<[string, string]> = [
   ['Authorization: Basic near-misses', 'authorization: Basic '],
   ['authorization label without Basic', 'authorization: '],
   ['whitespace', ' \t'],
+  ['non-ASCII whitespace', ' 　'],
+  ['authorization label then whitespace', 'authorization:      \t\t\t\t      '],
+  ['quoted label then whitespace', '"authorization" = "      '],
+  ['Bearer then whitespace', 'Bearer            '],
+];
+
+/** Shapes that make a regex engine push one backtrack entry per character. */
+const HUGE = 32_000_000;
+const HUGE_INPUTS: Array<[string, () => string]> = [
+  ['Bearer + token chars', () => `Bearer ${'a'.repeat(HUGE)}`],
+  ['Bearer + whitespace + token', () => `Bearer${' '.repeat(HUGE)}tok`],
+  ['Bearer token + padding', () => `Bearer tok${'='.repeat(HUGE)}`],
+  ['Basic + token chars', () => `authorization: Basic ${'a'.repeat(HUGE)}`],
+  ['label + whitespace + Basic', () => `authorization:${' '.repeat(HUGE)}Basic x`],
+  ['whitespace', () => ' '.repeat(HUGE)],
+  ['eyJ + base64url chars', () => `eyJ${'a'.repeat(HUGE)}`],
+  ['dots', () => `eyJaaaaaaaaaa${'.'.repeat(HUGE)}`],
 ];
 
 describe('redaction is linear time', () => {
@@ -54,6 +71,13 @@ describe('redaction is linear time', () => {
       renderSafe(fill(unit, n), 10_000, [FAKE_CLIENT_SECRET]);
       renderSafe({ data: [{ id: 'a', note: fill(unit, n / 2) }, { id: 'b', note: fill(unit, n / 2) }], paging: { page_number: 1 } }, 10_000);
     });
+  });
+
+  it.each(HUGE_INPUTS)('handles 32M characters without a stack overflow: %s', (_name, make) => {
+    const text = make();
+    const t0 = performance.now();
+    expect(() => redactText(text)).not.toThrow();
+    expect(performance.now() - t0).toBeLessThan(5_000);
   });
 
   it('shrinks a page of many items without re-redacting per step', () => {
