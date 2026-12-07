@@ -113,4 +113,4 @@ UNITRENDS_UNIVIEW_CLIENT_ID=... UNITRENDS_UNIVIEW_CLIENT_SECRET=... node dist/in
 
 ## License
 
-MIT
+Apache-2.0
