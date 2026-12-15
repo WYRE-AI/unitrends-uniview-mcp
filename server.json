@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.WYRE-AI/unitrends-uniview-mcp",
   "title": "Unitrends UniView (cloud portal)",
-  "description": "Read-only MCP server for the Unitrends UniView public API: backups, replication, BackupIQ alerts, appliances, assets, and customers.",
+  "description": "Read-only MCP server for the Unitrends UniView API: backups, replication, alerts, appliances.",
   "repository": {
     "url": "https://github.com/WYRE-AI/unitrends-uniview-mcp",
     "source": "github"
