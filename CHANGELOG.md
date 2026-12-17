@@ -32,3 +32,8 @@ Released versions are appended by semantic-release from Conventional Commits.
 - Oversized list pages are redacted once and then measured, instead of being re-serialized and re-redacted at every step of the fitting search.
 - When a single list item is larger than `UNITRENDS_UNIVIEW_MAX_RESPONSE_CHARS`, the response now carries the start of that item as text in `truncated_item` (with `paging` kept and a hint saying so) instead of an empty page.
 - The HTTP transport answers 400 to a request target that does not parse as a URL (for example `//h:99999/`) instead of raising an unhandled promise rejection.
+
+### Changed
+
+- Release images are now signed with cosign keyless signing (Sigstore, GitHub OIDC), by digest. The release workflow pin moves to `WYRE-AI/reusable-workflows@4c8ca03`, and the caller grants `actions: read` where it was missing. See "Verifying the image" in the README.
+
