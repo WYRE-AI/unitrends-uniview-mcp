@@ -64,4 +64,4 @@ LABEL org.opencontainers.image.source="https://github.com/WYRE-AI/unitrends-univ
 LABEL org.opencontainers.image.documentation="https://github.com/WYRE-AI/unitrends-uniview-mcp/blob/main/README.md"
 LABEL org.opencontainers.image.url="https://github.com/WYRE-AI/unitrends-uniview-mcp/pkgs/container/unitrends-uniview-mcp"
 LABEL org.opencontainers.image.vendor="Wyre Technology"
-LABEL org.opencontainers.image.licenses="MIT"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
